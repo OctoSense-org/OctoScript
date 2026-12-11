@@ -6,8 +6,12 @@ license.workspace = true
 repository.workspace = true
 description = "Capability-gated tool host for Octoscript"
 
-[lints]
-workspace = true
+# The workspace forbids unsafe code. This crate denies it instead, because
+# the VM hands host state to native methods only through an unsafe trait and
+# the capability host needs that one implementation.
+[lints.rust]
+unsafe_code = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 
 [dependencies]
 blake3 = { version = "1.8.5", features = ["pure"] }
