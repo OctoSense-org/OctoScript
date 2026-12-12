@@ -17,7 +17,6 @@ mod profile;
 /// by living here.
 pub use octoscript_ui_l0 as ui_l0;
 
-use std::any::Any;
 use std::cell::Cell;
 use std::collections::{hash_map::DefaultHasher, BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::{self, Display, Formatter};
@@ -798,14 +797,17 @@ impl Evaluation {
 /// The generic host is intentionally opaque to scripts. Trusted Rust code can
 /// install native bindings through [`Runtime::configure`]; scripts only see
 /// the bindings that configuration creates.
-pub struct Runtime<H: Any = (), S: Any = ()> {
+///
+/// The VM reaches host state by capability name, so a host type other than
+/// `()` declares one with [`vm::ScriptHostCapability`].
+pub struct Runtime<H: vm::ScriptHostCapability = (), S: vm::ScriptHostCapability = ()> {
     host: vm::ScriptVmHost<H, S>,
     vm: Box<vm::ScriptVmBase>,
     limits: ExecutionLimits,
     json_method_limits: Rc<Cell<ScriptJsonMethodLimits>>,
 }
 
-impl<H: Any, S: Any> Runtime<H, S> {
+impl<H: vm::ScriptHostCapability, S: vm::ScriptHostCapability> Runtime<H, S> {
     pub fn new(host: H, std: S) -> Result<Self, RuntimeError> {
         Self::with_limits(host, std, ExecutionLimits::default())
     }
@@ -824,6 +826,10 @@ impl<H: Any, S: Any> Runtime<H, S> {
         };
         runtime.with_vm(|vm| {
             vm.bx.allow_debug_output = false;
+            // An uncaught error ends the evaluation before another
+            // instruction, and so another host effect, can run. The VM
+            // leaves this off for hosts that evaluate their own modules.
+            vm.bx.bail_on_uncaught_error = true;
             vm.bx
                 .heap
                 .set_max_string_bytes(Some(limits.max_string_bytes));
@@ -1212,7 +1218,7 @@ impl<H: Any, S: Any> Runtime<H, S> {
     fn with_vm<R>(&mut self, operation: impl FnOnce(&mut vm::ScriptVm) -> R) -> R {
         let previous_vm = std::mem::replace(&mut self.vm, Box::new(vm::ScriptVmBase::new()));
         let mut vm = vm::ScriptVm {
-            host: &mut self.host,
+            host: self.host.host_context(),
             bx: previous_vm,
         };
         let result = operation(&mut vm);
@@ -2190,6 +2196,13 @@ impl BoundedJsonWriter {
     }
 }
 
+/// One object's heap record: its own map, in stored order, and its vector
+/// part. Bounded JSON key order and the `std.object` own-field helpers depend
+/// on reading it as stored, without the prototype chain.
+fn object_data(heap: &vm::ScriptHeap, object: ScriptObject) -> &vm::ScriptObjectData {
+    &heap.object_slots()[object]
+}
+
 fn write_script_json(
     vm: &mut vm::ScriptVm,
     value: vm::ScriptValue,
@@ -2242,7 +2255,7 @@ fn write_script_json(
         path.push(value);
         let result = (|| {
             let entries = {
-                let object = vm.bx.heap.object_data(object);
+                let object = object_data(&vm.bx.heap, object);
                 let mut entries = Vec::with_capacity(object.map_len() + object.vec.len());
                 object.map_iter(|key, value| entries.push((key, value)));
                 entries.extend(object.vec.iter().map(|entry| (entry.key, entry.value)));
@@ -2493,7 +2506,8 @@ fn evaluate_with_limits(
 
     let value = vm.with_stack_value_limit(limits.max_stack_values, |vm| {
         vm.with_call_frame_limit(limits.max_call_frames, |vm| {
-            vm.with_instruction_limit(limits.instruction_limit, operation)
+            // The VM counts instructions in u64, which holds every usize.
+            vm.with_instruction_limit(limits.instruction_limit as u64, operation)
         })
     });
     let diagnostics = vm.take_errors();
@@ -4045,7 +4059,7 @@ fn standard_object_input(
     let Some(object) = value.as_object() else {
         return Err(standard_object_expected_record(vm, function, parameter));
     };
-    let data = vm.bx.heap.object_data(object);
+    let data = object_data(&vm.bx.heap, object);
     if vm.bx.heap.is_fn(object)
         || vm.bx.heap.proto(object) != id!(object).into()
         || !data.vec.is_empty()
@@ -4114,7 +4128,7 @@ fn standard_object_own_text_field(
     let Some(value) = vm.string_with(key, |vm, key_text| {
         let canonical_key = vm.bx.heap.check_intern_string(key_text);
         let identifier_key: ScriptValue = LiveId::from_str(key_text).into();
-        let data = vm.bx.heap.object_data(object);
+        let data = object_data(&vm.bx.heap, object);
         data.map_get(&key)
             .or_else(|| canonical_key.and_then(|key| data.map_get(&key)))
             .or_else(|| data.map_get(&identifier_key))
@@ -4146,10 +4160,7 @@ fn standard_object_entries(
         return Err(standard_object_field_limit(vm, function));
     }
     let mut entries = Vec::with_capacity(length);
-    vm.bx
-        .heap
-        .object_data(object)
-        .map_iter_ordered(|key, value| entries.push((key, value)));
+    object_data(&vm.bx.heap, object).map_iter_ordered(|key, value| entries.push((key, value)));
     for (key, _) in &mut entries {
         *key = standard_object_text_key(vm, *key, function)?;
     }

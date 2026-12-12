@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! A deny-by-default, auditable bridge from Octoscript to trusted Rust tools.
 //!
@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 
 use makepad_script::{
     id, id_lut, script_args_def, script_err_not_allowed, script_err_unexpected, script_value,
-    LiveId, ScriptHandle, ScriptHandleGc, ScriptHandleType, ScriptIp, ScriptStringSink,
-    ScriptThreadId, ScriptValue, NIL,
+    LiveId, ScriptHandle, ScriptHandleGc, ScriptHandleType, ScriptHostCapability, ScriptIp,
+    ScriptStringSink, ScriptThreadId, ScriptValue, NIL,
 };
 use octoscript_core::{
     decode_bounded_script_json, encode_bounded_script_json, imported_module_call_hint_report_named,
@@ -2292,6 +2292,13 @@ pub struct CapabilityHost {
     next_sequence: u64,
     next_pending_id: u64,
     pending: PendingTools,
+}
+
+// SAFETY: the ID names this type and no other, and only this crate asks the
+// VM host for it, so the pointer is never read as a different layout.
+#[allow(unsafe_code)]
+unsafe impl ScriptHostCapability for CapabilityHost {
+    const ID: LiveId = LiveId::from_str("octoscript.capabilities.host.v1");
 }
 
 impl Default for CapabilityHost {
@@ -5793,7 +5800,7 @@ fn install_capability_module(
                                 )
                             }
                         };
-                        let output = match vm.host.as_any_mut().downcast_mut::<CapabilityHost>() {
+                        let output = match vm.host.get_mut::<CapabilityHost>() {
                             Some(host) => host.call_json(&tool, &input),
                             None => {
                                 return script_err_unexpected!(
@@ -5841,7 +5848,7 @@ fn install_capability_module(
                                 )
                             }
                         };
-                        let result = match vm.host.as_any_mut().downcast_mut::<CapabilityHost>() {
+                        let result = match vm.host.get_mut::<CapabilityHost>() {
                             Some(host) => host.begin_async_json(&tool, &input, max_pending_tools),
                             None => {
                                 return script_err_unexpected!(
@@ -5904,7 +5911,7 @@ fn install_tool_module(runtime: &mut Runtime<CapabilityHost, ()>, max_pending_to
                         )
                     }
                 };
-                let pending = match vm.host.as_any().downcast_ref::<CapabilityHost>() {
+                let pending = match vm.host.get::<CapabilityHost>() {
                     Some(host) => host.pending(),
                     None => {
                         return script_err_unexpected!(
@@ -5987,17 +5994,15 @@ fn install_tool_module(runtime: &mut Runtime<CapabilityHost, ()>, max_pending_to
                 let name = script_text(vm, script_value!(vm, args.name));
                 let input = script_text(vm, script_value!(vm, args.input));
                 let result = match (name, input) {
-                    (Ok(name), Ok(input)) => {
-                        match vm.host.as_any_mut().downcast_mut::<CapabilityHost>() {
-                            Some(host) => host.call(&name, &input),
-                            None => {
-                                return script_err_unexpected!(
-                                    vm.bx.threads.cur_ref().trap,
-                                    "invalid Octoscript capability host"
-                                )
-                            }
+                    (Ok(name), Ok(input)) => match vm.host.get_mut::<CapabilityHost>() {
+                        Some(host) => host.call(&name, &input),
+                        None => {
+                            return script_err_unexpected!(
+                                vm.bx.threads.cur_ref().trap,
+                                "invalid Octoscript capability host"
+                            )
                         }
-                    }
+                    },
                     (Err(error), _) | (_, Err(error)) => Err(error),
                 };
 
@@ -6021,17 +6026,15 @@ fn install_tool_module(runtime: &mut Runtime<CapabilityHost, ()>, max_pending_to
                 let name = script_text(vm, script_value!(vm, args.name));
                 let input = script_json(vm, script_value!(vm, args.input));
                 let result = match (name, input) {
-                    (Ok(name), Ok(input)) => {
-                        match vm.host.as_any_mut().downcast_mut::<CapabilityHost>() {
-                            Some(host) => host.call_json(&name, &input),
-                            None => {
-                                return script_err_unexpected!(
-                                    vm.bx.threads.cur_ref().trap,
-                                    "invalid Octoscript capability host"
-                                )
-                            }
+                    (Ok(name), Ok(input)) => match vm.host.get_mut::<CapabilityHost>() {
+                        Some(host) => host.call_json(&name, &input),
+                        None => {
+                            return script_err_unexpected!(
+                                vm.bx.threads.cur_ref().trap,
+                                "invalid Octoscript capability host"
+                            )
                         }
-                    }
+                    },
                     (Err(error), _) | (_, Err(error)) => Err(error),
                 };
 
@@ -6055,17 +6058,15 @@ fn install_tool_module(runtime: &mut Runtime<CapabilityHost, ()>, max_pending_to
                 let name = script_text(vm, script_value!(vm, args.name));
                 let input = script_text(vm, script_value!(vm, args.input));
                 let result = match (name, input) {
-                    (Ok(name), Ok(input)) => {
-                        match vm.host.as_any_mut().downcast_mut::<CapabilityHost>() {
-                            Some(host) => host.begin_async(&name, &input, max_pending_tools),
-                            None => {
-                                return script_err_unexpected!(
-                                    vm.bx.threads.cur_ref().trap,
-                                    "invalid Octoscript capability host"
-                                )
-                            }
+                    (Ok(name), Ok(input)) => match vm.host.get_mut::<CapabilityHost>() {
+                        Some(host) => host.begin_async(&name, &input, max_pending_tools),
+                        None => {
+                            return script_err_unexpected!(
+                                vm.bx.threads.cur_ref().trap,
+                                "invalid Octoscript capability host"
+                            )
                         }
-                    }
+                    },
                     (Err(error), _) | (_, Err(error)) => Err(error),
                 };
 
@@ -6094,17 +6095,15 @@ fn install_tool_module(runtime: &mut Runtime<CapabilityHost, ()>, max_pending_to
                 let name = script_text(vm, script_value!(vm, args.name));
                 let input = script_json(vm, script_value!(vm, args.input));
                 let result = match (name, input) {
-                    (Ok(name), Ok(input)) => {
-                        match vm.host.as_any_mut().downcast_mut::<CapabilityHost>() {
-                            Some(host) => host.begin_async_json(&name, &input, max_pending_tools),
-                            None => {
-                                return script_err_unexpected!(
-                                    vm.bx.threads.cur_ref().trap,
-                                    "invalid Octoscript capability host"
-                                )
-                            }
+                    (Ok(name), Ok(input)) => match vm.host.get_mut::<CapabilityHost>() {
+                        Some(host) => host.begin_async_json(&name, &input, max_pending_tools),
+                        None => {
+                            return script_err_unexpected!(
+                                vm.bx.threads.cur_ref().trap,
+                                "invalid Octoscript capability host"
+                            )
                         }
-                    }
+                    },
                     (Err(error), _) | (_, Err(error)) => Err(error),
                 };
 
